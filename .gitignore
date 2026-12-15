@@ -1,0 +1,16 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Secrets & credentials
+.env
+.env.*
+bot-tool-credentials/
+
+# Bot memory / runtime / Orca generated files
+MEMORY.md
+journal/
+memory/journal/
+bot.json
