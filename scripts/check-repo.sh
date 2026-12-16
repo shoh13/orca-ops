@@ -9,7 +9,7 @@ set -eu
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 errors=0
-SECRET_CONTENT_PATTERN='ghp_|github_pat_|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' # check-repo:secret-pattern
+SECRET_CONTENT_PATTERN='ghp_|github_pat_|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' # check-repo:secret-pattern
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
