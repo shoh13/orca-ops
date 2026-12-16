@@ -1,5 +1,5 @@
 #!/bin/sh
-# Update Claude and Antigravity plugins and report exit codes and version diffs.
+# Update Claude, Antigravity, and Orca plugins and report exit codes and version diffs.
 
 set -u
 
@@ -43,28 +43,40 @@ run_step() {
 
 capture_list "before: claude plugin list" "$tmpdir/claude.before" claude plugin list
 capture_list "before: agy plugin list" "$tmpdir/agy.before" agy plugin list
+capture_list "before: orca plugin list" "$tmpdir/orca.before" orca plugin list
 
 run_step "claude plugin marketplace update cursor-plugins" \
   claude plugin marketplace update cursor-plugins
 run_step "claude plugin marketplace update claude-plugins-official" \
   claude plugin marketplace update claude-plugins-official
+run_step "claude plugin marketplace update ponytail" \
+  claude plugin marketplace update ponytail
 run_step "claude plugin update pstack@cursor-plugins" \
   claude plugin update pstack@cursor-plugins
 run_step "claude plugin update mattpocock-skills@claude-plugins-official" \
   claude plugin update mattpocock-skills@claude-plugins-official
+run_step "claude plugin update ponytail@ponytail" \
+  claude plugin update ponytail@ponytail
 run_step "agy plugin import claude --force" \
   agy plugin import claude --force
+run_step "orca plugin update shoh13.ponytail-board" \
+  orca plugin update shoh13.ponytail-board
 
 capture_list "after: claude plugin list" "$tmpdir/claude.after" claude plugin list
 capture_list "after: agy plugin list" "$tmpdir/agy.after" agy plugin list
+capture_list "after: orca plugin list" "$tmpdir/orca.after" orca plugin list
 
 claude_diff="$tmpdir/claude.diff"
 agy_diff="$tmpdir/agy.diff"
+orca_diff="$tmpdir/orca.diff"
 
 if ! diff -u "$tmpdir/claude.before" "$tmpdir/claude.after" >"$claude_diff" 2>&1; then
   changed=1
 fi
 if ! diff -u "$tmpdir/agy.before" "$tmpdir/agy.after" >"$agy_diff" 2>&1; then
+  changed=1
+fi
+if ! diff -u "$tmpdir/orca.before" "$tmpdir/orca.after" >"$orca_diff" 2>&1; then
   changed=1
 fi
 
@@ -75,6 +87,10 @@ fi
 if [ -s "$agy_diff" ]; then
   printf 'DIFF agy plugin list:\n'
   cat "$agy_diff"
+fi
+if [ -s "$orca_diff" ]; then
+  printf 'DIFF orca plugin list:\n'
+  cat "$orca_diff"
 fi
 
 if [ "$failed" -gt 0 ]; then
