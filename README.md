@@ -8,10 +8,11 @@
 - チーム運用に使う bot の指示書（`SOUL.md`）や補助スクリプト、運用記録を一元管理する
 - 端末移行や復旧時に運用設定を参照・再現できる状態を保つ
 
-## 検証
+## 検証と実稼働への反映
 
-`./scripts/check-repo.sh` を実行すると、禁止ファイル（認証情報や bot の記憶・状態ファイル）の混入、スクリプトの実行権限と構文、`config/keybindings.json` の JSON 形式、`automations/README.md` のリンク整合性が検査されます。
+- `./scripts/check-repo.sh` を実行すると、追跡ファイルと未無視ファイルの禁止ファイル名・秘密情報パターン、スクリプトの実行権限と構文、`config/keybindings.json` の JSON 形式、`automations/README.md` のリンク整合性が検査されます。
+- `automations/*.md` の変更をマージしたあと、`orca automations edit` で実稼働中のオートメーションへ同期します。
 
-## コミットしない対象
+## 含めないもの
 
-`scripts/check-repo.sh` の検査対象に加えて、Orca が自動生成するキャッシュ、セッション履歴、単発の一時タスクはコミットしません。
+`scripts/check-repo.sh` の検査対象に加えて、API キー、トークン、Orca が自動生成するキャッシュ、セッション履歴、単発の一時タスクはコミットしません。

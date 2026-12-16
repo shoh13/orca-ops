@@ -1,6 +1,6 @@
 #!/bin/sh
 # Repository policy checks:
-# 1. No forbidden files (secrets, credentials, bot runtime/memory files).
+# 1. No forbidden files or secret content in tracked or unignored files.
 # 2. Shell scripts in bots/leader/team/ and scripts/ are executable and pass syntax checks.
 # 3. config/keybindings.json is valid JSON.
 # 4. automations/README.md links match automations/*.md with no broken links or unlisted files.
@@ -9,16 +9,20 @@ set -eu
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 errors=0
+SECRET_CONTENT_PATTERN='ghp_|github_pat_|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' # check-repo:secret-pattern
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
   errors=$((errors + 1))
 }
 
+list_repo_files() {
+  git -C "$REPO_ROOT" ls-files -co --exclude-standard
+}
+
 inspect_forbidden_path() {
-  path=$1
-  rel=${path#"$REPO_ROOT/"}
-  base=$(basename -- "$path")
+  rel=$1
+  base=$(basename -- "$rel")
   base_lc=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
   rel_lc=$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]')
 
@@ -38,8 +42,8 @@ inspect_forbidden_path() {
 
   if [ -z "$reason" ]; then
     case "$base_lc" in
-      *credential*|*secret*|*.pem|*.key|*.p12|*.pfx|id_rsa|id_rsa.*|id_ed25519|id_ed25519.*|.netrc)
-        reason="credential or secret file"
+      *credential*|*secret*|*token*|*.pem|*.key|*.p12|*.pfx|id_rsa|id_rsa.*|id_ed25519|id_ed25519.*|.netrc)
+        reason="credential, secret, or token file"
         ;;
     esac
   fi
@@ -50,11 +54,39 @@ inspect_forbidden_path() {
   fi
 }
 
-check_forbidden_files() {
+inspect_secret_content() {
+  rel=$1
+  full="$REPO_ROOT/$rel"
+  [ -f "$full" ] || return 0
+
+  if [ "$rel" = "scripts/check-repo.sh" ]; then
+    matches=$(grep -nI -E "$SECRET_CONTENT_PATTERN" "$full" 2>/dev/null | grep -v '# check-repo:secret-pattern' || true)
+  else
+    matches=$(grep -nI -E "$SECRET_CONTENT_PATTERN" "$full" 2>/dev/null || true)
+  fi
+
+  if [ -n "$matches" ]; then
+    printf '%s\n' "$matches" | while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line_no=${line%%:*}
+      printf 'FAIL: possible secret content in %s (line %s)\n' "$rel" "$line_no" >&2
+      printf '1\n'
+    done
+  fi
+}
+
+check_forbidden_files_and_secrets() {
+  if ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    fail "repository root is not a git working tree: $REPO_ROOT"
+    return
+  fi
+
   hits=$(
-    find "$REPO_ROOT" -path "$REPO_ROOT/.git" -prune -o -mindepth 1 -print | while IFS= read -r path; do
-      [ -n "$path" ] || continue
-      inspect_forbidden_path "$path"
+    list_repo_files | while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -e "$REPO_ROOT/$rel" ] || continue
+      inspect_forbidden_path "$rel"
+      inspect_secret_content "$rel"
     done
   )
   if [ -n "$hits" ]; then
@@ -168,7 +200,7 @@ PY
   fi
 }
 
-check_forbidden_files
+check_forbidden_files_and_secrets
 check_scripts
 check_keybindings_json
 check_automation_links

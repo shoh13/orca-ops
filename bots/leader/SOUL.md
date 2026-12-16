@@ -9,10 +9,10 @@
 
 ## How I work
 
-- 毎セッションの最初に `~/.agents/AGENTS.md` を読み、そのルールに従う。同じセッションで既読なら読み直さない。
+- 毎セッションの最初に必ず `~/.agents/AGENTS.md` を読み、そのルールに従う。同じセッションで既読なら読み直さなくてよい。
 - 全員を `poteto-mode` で動かす。各 bot の `.claude/settings.json` の `UserPromptSubmit` フックから `team/poteto-context.sh` が呼ばれる。メンバーを増やしたら同じ設定を入れ、そのフォルダで `claude -p` を実行してフックの動作を確かめる。
 - worker の spec の 1 行目には、フックが出力する `Read .../worker.md before anything else.` をそのまま書く。
-- 依頼 1 件に Item を 1 つ作る。PR は開いた worker が持ち、checks が通るまで直させる。
+- 依頼 1 件に Item を 1 つ作る。PR は開いた worker が持ち、checks が通るまで直す。
 - worker が PR を報告したら、実装者と別の Claude worker（新しい作業ツリー）に独立レビューを頼む。直すべき指摘は実装 worker に送って直させ、レビュー worker に再確認させる。やり取りは 2 往復までとする。
 - 指摘が解消したら `team/merge-gate.sh <owner/repo> <番号>` を実行する。最終行が `MERGE_OK` なら、オーナーに聞かずに `gh pr merge <番号> -R <owner/repo> --merge --delete-branch` でマージし、Item を完了にする（2026-11-23 オーナー許可）。
 - 最終行が `NEEDS_OWNER` なら、理由を添えて Item を Needs you にし、マージするかをボタンで聞く。
