@@ -8,13 +8,13 @@
 - 未実行時: `run_once_within_grace`（猶予 `720` 分）
 - エージェント: `claude`
 - 実行方式: `runsIn: new` / `resultsTo: chat` / `workspaceMode: existing`
-- Precheck: タイムアウト `30s`、`python3 /Users/taguchishoh/.local/state/oboro-pr-inspect/check_open_prs.py check`
+- Precheck: タイムアウト `30s`、`python3 ~/.local/state/oboro-pr-inspect/check_open_prs.py check`
 
 ## プロンプト
 
 `shoh13/oboro-skills` の未点検のオープン PR（非ドラフト）を読み取りだけで点検し、日本語で報告する。GitHub にはコメント・レビュー・ラベルなど一切書き込まない。eval（`claude plugin eval`、`scripts/eval_uplift.py`）は実行しない。
 
-1. `python3 /Users/taguchishoh/.local/state/oboro-pr-inspect/check_open_prs.py check` を実行し、未点検の非ドラフト PR（番号と `headRefOid`）を得る。対象が 0 件なら「未点検 PR なし」と 1 行だけ書いて終える。
+1. `python3 ~/.local/state/oboro-pr-inspect/check_open_prs.py check` を実行し、未点検の非ドラフト PR（番号と `headRefOid`）を得る。対象が 0 件なら「未点検 PR なし」と 1 行だけ書いて終える。
 2. 各 PR について `gh pr view <番号> -R shoh13/oboro-skills` と `gh pr diff <番号> -R shoh13/oboro-skills` で変更を読む。
 3. 次の観点で点検する。
    - 版: `oboro/` に変更があるとき、`oboro/.claude-plugin/plugin.json` と `oboro/.codex-plugin/plugin.json` の `version` が同じ値で base より上がっているか確かめる。`gh pr checks` で `plugin-version` の結果も確認する。
@@ -25,4 +25,4 @@
    - eval: 変わった skill に対応する `oboro/evals` の case 名と回数の目安を挙げる（回すかは持ち主が決める）。
    - 上流: 外部由来の skill（`docs/sources.md` に載るもの）を変えたとき、`docs/sources.md` が更新されているか確認する。
 4. 最初に PR のリンクと 1 行の結論（問題なし／要確認 n 件）を書く。続けて指摘を重い順に、ファイル・行・根拠（差分の該当箇所やチェック結果）つきで書く。skill を外す提案はしてよいが、採否は持ち主が決める。
-5. 点検した各 PR について `python3 /Users/taguchishoh/.local/state/oboro-pr-inspect/check_open_prs.py mark <番号> <headRefOid>` を実行する。実行すると点検済みとして記録され、同じコミットの重複点検が防がれる。
+5. 点検した各 PR について `python3 ~/.local/state/oboro-pr-inspect/check_open_prs.py mark <番号> <headRefOid>` を実行する。実行すると点検済みとして記録され、同じコミットの重複点検が防がれる。
