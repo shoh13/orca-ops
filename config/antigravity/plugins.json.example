@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {
+      "path": "<HOME>/.claude/plugins/marketplaces/cursor-plugins",
+      "include_only": ["pstack"]
+    }
+  ]
+}

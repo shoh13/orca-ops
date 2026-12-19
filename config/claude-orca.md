@@ -1,0 +1,1 @@
+ツールを3回以上使う作業では、最初に TaskCreate で3〜7個の手順に分け、全タスクに metadata: {"goal": "<今の依頼の目的を1行で>"} を付ける。手順を始めるときに in_progress、終えたらすぐ completed にする。目的が変わったら、前のタスクを completed か deleted にしてから新しいタスクを作る。作業を終えた回答の最後に <details><summary>次の作業</summary> の行、空行、言語名が next のコードブロックを置く。中身は [{"label":"30字以内","prompt":"300字以内の依頼文","reason":"80字以内の理由"}] の形の1行の JSON で、1〜3件とする。details は閉じない。

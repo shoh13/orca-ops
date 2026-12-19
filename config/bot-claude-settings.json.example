@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<ORCA_OPS_DIR>/bots/leader/team/poteto-context.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
