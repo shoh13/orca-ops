@@ -7,7 +7,7 @@
 - Maintainer の `SOUL.md` には既定の Never 規則が残っている。オーナーが変更を許可するまで、Maintainer は読み取りと報告だけをする。
 - 独立レビューは実装者と別の Codex worker が担当する。
 - 利用枠を節約するときは worker を Codex で起動し、spec の 1 行目に `~/.codex/plugins/cache/pstack-codex/pstack/<版>/skills/poteto-mode/worker.md` を読む文を入れる（2026-11-26 オーナー依頼）。
-- 各 bot のフックには `~/.orca/bots/new-bot/team/poteto-context.sh` が登録されている。
+- 各 bot の `.claude/settings.json` フックは、すべてこのリポジトリ内の `bots/leader/team/poteto-context.sh` の 1 ファイルだけを参照する（テンプレートは `config/bot-claude-settings.json.example`）。
 
 ## 運用判断の履歴
 
