@@ -4,7 +4,10 @@
 
 - ID: `e1e519d3-2089-4a9b-a1ec-75edd5bd1653`
 - 有効: `true`
-- スケジュール: 毎時 15 分（`Asia/Tokyo` / `FREQ=HOURLY;BYMINUTE=15`）
+- スケジュール: 毎時 15 分（`Asia/Tokyo` / `FREQ=HOURLY;BYMINUTE=15`）。PR への追加の push を拾うために残している
+- GitHub イベント（`shoh13/oboro-skills`、`github:184767989:1463115896`）:
+  - `github.pr_opened`（`from=me`）: 自分が PR を開いたとき
+  - `github.pr_ready`: draft の PR が ready for review になったとき
 - 未実行時: `run_once_within_grace`（猶予 `720` 分）
 - エージェント: `claude`
 - 実行方式: `runsIn: new` / `resultsTo: chat` / `workspaceMode: existing`
