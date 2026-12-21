@@ -369,6 +369,7 @@ PY
 # 5. Version helpers: numeric semver order, non X.Y.Z tags skipped.
 python3 - "$SCRIPT" <<'PY'
 import importlib.util, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("inv", sys.argv[1])
 inv = importlib.util.module_from_spec(spec)
 sys.modules["inv"] = inv
