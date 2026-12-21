@@ -366,4 +366,104 @@ state = json.load(open(sys.argv[1], encoding="utf-8"))
 assert state["lastError"] is None, state
 PY
 
+# 5. Version helpers: numeric semver order, non X.Y.Z tags skipped.
+python3 - "$SCRIPT" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("inv", sys.argv[1])
+inv = importlib.util.module_from_spec(spec)
+sys.modules["inv"] = inv
+spec.loader.exec_module(inv)
+assert inv.latest_version(["0.9.0", "0.10.0", "1.0.0-rc1", "junk"]) == "0.10.0"
+assert inv.latest_version(["junk"]) is None
+assert inv.is_newer_version("0.10.0", "0.9.0")
+assert not inv.is_newer_version("0.9.0", "0.10.0")
+assert not inv.is_newer_version("0.1.0", "0.1.0")
+PY
+
+# 6. Community-mirror Orca plugins (authorRepository set) compare mirror tags, not branch commits.
+printf '{"plugins": {}}' >"$tmpdir/no_plugins.json"
+printf '{"skills": {}}' >"$tmpdir/no_skills.json"
+cat >"$tmpdir/mirror_plugins.json" <<'EOF'
+{
+  "ok": true,
+  "result": {
+    "plugins": [
+      {
+        "pluginKey": "author.mirrored",
+        "version": "0.9.0",
+        "bundled": false,
+        "source": {
+          "kind": "marketplace",
+          "url": "https://github.com/example/community-mirror.git",
+          "authorRepository": "https://github.com/author/orca-mirrored",
+          "resolvedCommit": "8888888888888888888888888888888888888888"
+        }
+      }
+    ]
+  }
+}
+EOF
+
+MIRROR_STATE="$tmpdir/mirror-state.json"
+
+run_mirror_check() {
+  out_file=$1
+  shift
+  set +e
+  PATH="$tmpdir/tagbin:$PATH" python3 "$SCRIPT" check \
+    --state-file "$MIRROR_STATE" \
+    --claude-plugins "$tmpdir/no_plugins.json" \
+    --claude-settings "$tmpdir/settings.json" \
+    --claude-marketplaces "$tmpdir/known_marketplaces.json" \
+    --skill-lock "$tmpdir/no_skills.json" \
+    --skills-dir "$tmpdir/skills" \
+    --orca-plugins-json "$tmpdir/mirror_plugins.json" \
+    "$@" >"$out_file"
+  rc=$?
+  set -e
+  printf '%d' "$rc"
+}
+
+# Fake gh: the mirror has tags only; any other endpoint (e.g. commits) returns 404.
+mkdir -p "$tmpdir/tagbin"
+cat >"$tmpdir/tagbin/gh" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *"repos/example/community-mirror/git/matching-refs/tags/author/orca-mirrored/ "*)
+    printf '%s\n' \
+      refs/tags/author/orca-mirrored/0.9.0 \
+      refs/tags/author/orca-mirrored/0.10.0 \
+      refs/tags/author/orca-mirrored/1.0.0-rc1
+    ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$tmpdir/tagbin/gh"
+
+# 6a. Live path picks the newest tag by semver and links the author repository.
+rc=$(run_mirror_check "$tmpdir/out6a.json")
+assert_eq "$rc" "0" "Test 6a: newer mirror tag should exit 0"
+python3 - "$tmpdir/out6a.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["status"] == "UPDATES", data
+assert data["errors"] == [], data
+[item] = data["updates"]
+assert item["key"] == "orca-plugin:author.mirrored", item
+assert item["installed"] == "0.9.0", item
+assert item["latest"] == "0.10.0", item
+assert item["url"] == "https://github.com/author/orca-mirrored", item
+PY
+
+# 6b. After mark, the same tag is not reported again.
+python3 "$SCRIPT" mark --state-file "$MIRROR_STATE" --from-json "$tmpdir/out6a.json"
+rc=$(run_mirror_check "$tmpdir/out6b.json")
+assert_eq "$rc" "1" "Test 6b: reported mirror tag should exit 1"
+
+# 6c. Fixture mode: a version list keyed by plugin key; installed is newest -> no update.
+rm -f "$MIRROR_STATE"
+printf '{"orca-plugin:author.mirrored": ["0.1.0", "0.9.0"]}' >"$tmpdir/mirror_fixture.json"
+rc=$(run_mirror_check "$tmpdir/out6c.json" --upstream-fixture "$tmpdir/mirror_fixture.json")
+assert_eq "$rc" "1" "Test 6c: installed newest mirror tag should exit 1"
+
 printf 'OK: all check-inventory-updates tests passed.\n'

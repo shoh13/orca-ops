@@ -35,6 +35,31 @@ class Target:
     path: str | None = None
     ref: str | None = None
     installed_version: str | None = None
+    # Set for Orca community-mirror plugins: compare mirror tags "<prefix>/<version>".
+    tag_prefix: str | None = None
+
+
+def parse_version(raw: Any) -> tuple[int, int, int] | None:
+    # shortcut: only plain X.Y.Z; pre-release tags are skipped, extend if the mirror publishes them.
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
+def latest_version(versions: list[Any]) -> str | None:
+    parsed = [(key, v) for v in versions if (key := parse_version(v)) is not None]
+    return max(parsed)[1] if parsed else None
+
+
+def is_newer_version(latest: str, installed: str) -> bool:
+    latest_key = parse_version(latest)
+    installed_key = parse_version(installed)
+    if latest_key is None or installed_key is None:
+        return latest != installed
+    return latest_key > installed_key
 
 
 def utc_now_iso() -> str:
@@ -416,6 +441,25 @@ def collect_orca_plugins(orca_plugins_json: Path | None) -> list[Target]:
         repo = parse_github_repo(source.get("url"))
         resolved_commit = source.get("resolvedCommit")
         plugin_key = plugin.get("pluginKey")
+        version = plugin.get("version") if isinstance(plugin.get("version"), str) else None
+
+        # Community-mirror plugins live only as tags "<author>/<repo>/<version>" (no branches).
+        author_repo = parse_github_repo(source.get("authorRepository"))
+        if source.get("kind") == "marketplace" and author_repo:
+            if repo and version and isinstance(plugin_key, str) and plugin_key:
+                targets.append(
+                    Target(
+                        key=f"orca-plugin:{plugin_key}",
+                        kind="orca-plugin",
+                        name=plugin_key,
+                        repo=repo,
+                        installed=version,
+                        installed_version=version,
+                        tag_prefix=author_repo,
+                    )
+                )
+            continue
+
         if (
             not repo
             or not isinstance(resolved_commit, str)
@@ -428,7 +472,6 @@ def collect_orca_plugins(orca_plugins_json: Path | None) -> list[Target]:
         path = normalize_rel_path(source.get("path"))
         ref_raw = source.get("ref")
         ref = ref_raw.strip() if isinstance(ref_raw, str) and ref_raw.strip() else None
-        version = plugin.get("version") if isinstance(plugin.get("version"), str) else None
 
         targets.append(
             Target(
@@ -472,6 +515,11 @@ class UpstreamResolver:
         """Return (latest_sha, optional_compare_status)."""
         if self._fixture is not None:
             entry = self._lookup_fixture(target)
+            if target.tag_prefix and isinstance(entry, list):
+                latest = latest_version(entry)
+                if latest is None:
+                    raise RuntimeError(f"No version tags in fixture for {target.key}")
+                return latest, None
             if isinstance(entry, str):
                 return entry, None
             if isinstance(entry, dict):
@@ -483,6 +531,9 @@ class UpstreamResolver:
                 status = entry.get("compareStatus")
                 return sha, status if isinstance(status, str) else None
             raise RuntimeError(f"Invalid fixture entry for {target.key}: {entry!r}")
+
+        if target.tag_prefix:
+            return self._fetch_latest_tag(target), None
 
         cache_key = (target.repo, target.ref, target.path)
         if cache_key in self._commit_cache:
@@ -521,6 +572,38 @@ class UpstreamResolver:
 
         self._commit_cache[cache_key] = sha
         return sha, None
+
+    def _fetch_latest_tag(self, target: Target) -> str:
+        prefix = f"{target.tag_prefix}/"
+        # Trailing slash keeps "<repo>-other/" tags out of the match.
+        endpoint = f"repos/{target.repo}/git/matching-refs/tags/{prefix}"
+        try:
+            proc = subprocess.run(
+                ["gh", "api", "--paginate", endpoint, "--jq", ".[].ref"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=GH_TIMEOUT_SECONDS,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("gh CLI not found in PATH") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"gh api timed out for {endpoint}") from exc
+
+        if proc.returncode != 0:
+            msg = proc.stderr.strip() or proc.stdout.strip() or f"gh api exited {proc.returncode}"
+            raise RuntimeError(f"gh api failed for {target.key} ({endpoint}): {msg}")
+
+        ref_prefix = f"refs/tags/{prefix}"
+        versions = [
+            line.strip()[len(ref_prefix) :]
+            for line in proc.stdout.splitlines()
+            if line.strip().startswith(ref_prefix)
+        ]
+        latest = latest_version(versions)
+        if latest is None:
+            raise RuntimeError(f"No version tags returned for {target.key} ({endpoint})")
+        return latest
 
     def compare_status(self, repo: str, base: str, head: str) -> str | None:
         if self._fixture is not None:
@@ -571,7 +654,10 @@ def evaluate_targets(
             errors.append(f"{target.key}: {exc}")
             continue
 
-        if latest == target.installed:
+        if target.tag_prefix:
+            if not is_newer_version(latest, target.installed):
+                continue
+        elif latest == target.installed:
             continue
 
         # Path-scoped commits can precede a newer repo-wide installed commit SHA.
@@ -601,7 +687,11 @@ def evaluate_targets(
                 "installed": target.installed,
                 "installedVersion": target.installed_version,
                 "latest": latest,
-                "url": f"https://github.com/{target.repo}/commit/{latest}",
+                "url": (
+                    f"https://github.com/{target.tag_prefix}"
+                    if target.tag_prefix
+                    else f"https://github.com/{target.repo}/commit/{latest}"
+                ),
             }
         )
 
