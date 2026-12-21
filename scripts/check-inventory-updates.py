@@ -23,6 +23,7 @@ DEFAULT_SKILLS_DIR = Path.home() / ".agents/skills"
 
 GH_TIMEOUT_SECONDS = 20
 ORCA_TIMEOUT_SECONDS = 20
+ORCA_COMMUNITY_MIRROR = "stablyai/orca-community-mirror"
 
 
 @dataclass(frozen=True)
@@ -444,9 +445,15 @@ def collect_orca_plugins(orca_plugins_json: Path | None) -> list[Target]:
         version = plugin.get("version") if isinstance(plugin.get("version"), str) else None
 
         # Community-mirror plugins live only as tags "<author>/<repo>/<version>" (no branches).
+        # Plugins served straight from the author repo also carry authorRepository; they keep commit comparison.
         author_repo = parse_github_repo(source.get("authorRepository"))
-        if source.get("kind") == "marketplace" and author_repo:
-            if repo and version and isinstance(plugin_key, str) and plugin_key:
+        if (
+            source.get("kind") == "marketplace"
+            and author_repo
+            and repo
+            and repo.lower() == ORCA_COMMUNITY_MIRROR
+        ):
+            if version and isinstance(plugin_key, str) and plugin_key:
                 targets.append(
                     Target(
                         key=f"orca-plugin:{plugin_key}",
@@ -455,7 +462,8 @@ def collect_orca_plugins(orca_plugins_json: Path | None) -> list[Target]:
                         repo=repo,
                         installed=version,
                         installed_version=version,
-                        tag_prefix=author_repo,
+                        # Mirror tags are all lowercase; matching-refs is case-sensitive.
+                        tag_prefix=author_repo.lower(),
                     )
                 )
             continue

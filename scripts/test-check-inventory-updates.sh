@@ -381,7 +381,8 @@ assert not inv.is_newer_version("0.9.0", "0.10.0")
 assert not inv.is_newer_version("0.1.0", "0.1.0")
 PY
 
-# 6. Community-mirror Orca plugins (authorRepository set) compare mirror tags, not branch commits.
+# 6. Community-mirror Orca plugins compare lowercase mirror tags, not branch commits.
+#    A marketplace plugin served from its author repo keeps commit comparison.
 printf '{"plugins": {}}' >"$tmpdir/no_plugins.json"
 printf '{"skills": {}}' >"$tmpdir/no_skills.json"
 cat >"$tmpdir/mirror_plugins.json" <<'EOF'
@@ -395,9 +396,21 @@ cat >"$tmpdir/mirror_plugins.json" <<'EOF'
         "bundled": false,
         "source": {
           "kind": "marketplace",
-          "url": "https://github.com/example/community-mirror.git",
-          "authorRepository": "https://github.com/author/orca-mirrored",
+          "url": "https://github.com/stablyai/orca-community-mirror.git",
+          "authorRepository": "https://github.com/Author/Orca-Mirrored",
           "resolvedCommit": "8888888888888888888888888888888888888888"
+        }
+      },
+      {
+        "pluginKey": "author.direct",
+        "version": "1.0.0",
+        "bundled": false,
+        "source": {
+          "kind": "marketplace",
+          "url": "https://github.com/author/orca-direct",
+          "authorRepository": "https://github.com/author/orca-direct",
+          "ref": "v1.0.0",
+          "resolvedCommit": "9999999999999999999999999999999999999999"
         }
       }
     ]
@@ -425,16 +438,19 @@ run_mirror_check() {
   printf '%d' "$rc"
 }
 
-# Fake gh: the mirror has tags only; any other endpoint (e.g. commits) returns 404.
+# Fake gh: the mirror has lowercase tags only; the direct plugin's commit is unchanged.
 mkdir -p "$tmpdir/tagbin"
 cat >"$tmpdir/tagbin/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-  *"repos/example/community-mirror/git/matching-refs/tags/author/orca-mirrored/ "*)
+  *"repos/stablyai/orca-community-mirror/git/matching-refs/tags/author/orca-mirrored/ "*)
     printf '%s\n' \
       refs/tags/author/orca-mirrored/0.9.0 \
       refs/tags/author/orca-mirrored/0.10.0 \
       refs/tags/author/orca-mirrored/1.0.0-rc1
+    ;;
+  *"repos/author/orca-direct/commits?"*"sha=v1.0.0"*)
+    echo '[{"sha": "9999999999999999999999999999999999999999"}]'
     ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
@@ -463,7 +479,7 @@ assert_eq "$rc" "1" "Test 6b: reported mirror tag should exit 1"
 
 # 6c. Fixture mode: a version list keyed by plugin key; installed is newest -> no update.
 rm -f "$MIRROR_STATE"
-printf '{"orca-plugin:author.mirrored": ["0.1.0", "0.9.0"]}' >"$tmpdir/mirror_fixture.json"
+printf '{"orca-plugin:author.mirrored": ["0.1.0", "0.9.0"], "orca-plugin:author.direct": "9999999999999999999999999999999999999999"}' >"$tmpdir/mirror_fixture.json"
 rc=$(run_mirror_check "$tmpdir/out6c.json" --upstream-fixture "$tmpdir/mirror_fixture.json")
 assert_eq "$rc" "1" "Test 6c: installed newest mirror tag should exit 1"
 
