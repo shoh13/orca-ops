@@ -483,4 +483,144 @@ printf '{"orca-plugin:author.mirrored": ["0.1.0", "0.9.0"], "orca-plugin:author.
 rc=$(run_mirror_check "$tmpdir/out6c.json" --upstream-fixture "$tmpdir/mirror_fixture.json")
 assert_eq "$rc" "1" "Test 6c: installed newest mirror tag should exit 1"
 
+# 7. orca CLI resolution: ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR, PATH, and fallback paths.
+PYTHON_BIN=$(command -v python3)
+ORCA_ALT_BIN="$tmpdir/orca-alt-bin"
+mkdir -p "$ORCA_ALT_BIN"
+cat >"$ORCA_ALT_BIN/orca" <<EOF
+#!/bin/sh
+cat "$tmpdir/orca_plugins.json"
+EOF
+chmod +x "$ORCA_ALT_BIN/orca"
+
+# 7a. ORCA_CLI_COMMAND works even when PATH lacks orca.
+ORCA_STATE="$tmpdir/orca-cli-state.json"
+set +e
+env -u ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND="$ORCA_ALT_BIN/orca" PATH="/usr/bin:/bin" \
+  "$PYTHON_BIN" "$SCRIPT" check \
+  --state-file "$ORCA_STATE" \
+  --claude-plugins "$tmpdir/no_plugins.json" \
+  --claude-settings "$tmpdir/settings.json" \
+  --claude-marketplaces "$tmpdir/known_marketplaces.json" \
+  --skill-lock "$tmpdir/no_skills.json" \
+  --skills-dir "$tmpdir/skills" \
+  --upstream-fixture "$tmpdir/upstream_v1.json" >"$tmpdir/out7a.json"
+rc=$?
+set -e
+assert_eq "$rc" "0" "Test 7a: ORCA_CLI_COMMAND should resolve orca even without orca in PATH"
+python3 - "$tmpdir/out7a.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["status"] == "UPDATES", data
+assert data["errors"] == [], data
+assert [item["key"] for item in data["updates"]] == ["orca-plugin:example.orca-ext"], data
+PY
+
+# 7b. ORCA_CLI_BIN_DIR works when ORCA_CLI_COMMAND is unset and PATH lacks orca.
+rm -f "$ORCA_STATE"
+set +e
+env -u ORCA_CLI_COMMAND ORCA_CLI_BIN_DIR="$ORCA_ALT_BIN" PATH="/usr/bin:/bin" \
+  "$PYTHON_BIN" "$SCRIPT" check \
+  --state-file "$ORCA_STATE" \
+  --claude-plugins "$tmpdir/no_plugins.json" \
+  --claude-settings "$tmpdir/settings.json" \
+  --claude-marketplaces "$tmpdir/known_marketplaces.json" \
+  --skill-lock "$tmpdir/no_skills.json" \
+  --skills-dir "$tmpdir/skills" \
+  --upstream-fixture "$tmpdir/upstream_v1.json" >"$tmpdir/out7b.json"
+rc=$?
+set -e
+assert_eq "$rc" "0" "Test 7b: ORCA_CLI_BIN_DIR should resolve orca when PATH lacks it"
+python3 - "$tmpdir/out7b.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["status"] == "UPDATES", data
+assert data["errors"] == [], data
+assert [item["key"] for item in data["updates"]] == ["orca-plugin:example.orca-ext"], data
+PY
+
+# 7c. Non-executable ORCA_CLI_COMMAND fails cleanly with exit 0 + ERROR.
+rm -f "$ORCA_STATE"
+set +e
+env -u ORCA_CLI_BIN_DIR ORCA_CLI_COMMAND="$tmpdir/does-not-exist/orca" PATH="/usr/bin:/bin" \
+  "$PYTHON_BIN" "$SCRIPT" check \
+  --state-file "$ORCA_STATE" \
+  --claude-plugins "$tmpdir/no_plugins.json" \
+  --claude-settings "$tmpdir/settings.json" \
+  --claude-marketplaces "$tmpdir/known_marketplaces.json" \
+  --skill-lock "$tmpdir/no_skills.json" \
+  --skills-dir "$tmpdir/skills" \
+  --upstream-fixture "$tmpdir/upstream_v1.json" >"$tmpdir/out7c.json"
+rc=$?
+set -e
+assert_eq "$rc" "0" "Test 7c: invalid ORCA_CLI_COMMAND must exit 0 with ERROR"
+python3 - "$tmpdir/out7c.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["status"] == "ERROR", data
+assert any("ORCA_CLI_COMMAND is not executable" in e for e in data["errors"]), data
+PY
+
+# 7d. Unit tests for resolve_orca_cli fallback order, dangling symlinks, and missing CLI error.
+python3 - "$SCRIPT" "$tmpdir" <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("inv_orca", sys.argv[1])
+inv = importlib.util.module_from_spec(spec)
+sys.modules["inv_orca"] = inv
+spec.loader.exec_module(inv)
+
+tmp = Path(sys.argv[2]) / "resolve_orca_test"
+broken_dir = tmp / "broken_path"
+good_dir = tmp / "good_path"
+fallback_dir = tmp / "fallback"
+broken_dir.mkdir(parents=True)
+good_dir.mkdir(parents=True)
+fallback_dir.mkdir(parents=True)
+
+# Dangling symlink in PATH must be skipped in favor of fallback executable.
+os.symlink(tmp / "nonexistent-target", broken_dir / "orca")
+non_exec = fallback_dir / "orca-noexec"
+non_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+non_exec.chmod(0o644)
+fb_orca = fallback_dir / "orca"
+fb_orca.write_text("#!/bin/sh\n", encoding="utf-8")
+fb_orca.chmod(0o755)
+path_orca = good_dir / "orca"
+path_orca.write_text("#!/bin/sh\n", encoding="utf-8")
+path_orca.chmod(0o755)
+
+orig_env = dict(os.environ)
+try:
+    os.environ.pop("ORCA_CLI_COMMAND", None)
+    os.environ.pop("ORCA_CLI_BIN_DIR", None)
+
+    # Dangling symlink in PATH -> falls back to executable fallback path.
+    os.environ["PATH"] = str(broken_dir)
+    assert inv.resolve_orca_cli(fallback_paths=(non_exec, fb_orca)) == str(fb_orca)
+
+    # Valid PATH entry takes precedence over fallback paths.
+    os.environ["PATH"] = f"{broken_dir}:{good_dir}"
+    assert inv.resolve_orca_cli(fallback_paths=(fb_orca,)) == str(path_orca)
+
+    # ORCA_CLI_COMMAND takes precedence over PATH.
+    os.environ["ORCA_CLI_COMMAND"] = str(fb_orca)
+    assert inv.resolve_orca_cli(fallback_paths=()) == str(fb_orca)
+
+    # Missing everywhere -> raises RuntimeError mentioning PATH.
+    os.environ.pop("ORCA_CLI_COMMAND", None)
+    os.environ["PATH"] = str(broken_dir)
+    try:
+        inv.resolve_orca_cli(fallback_paths=(non_exec, tmp / "missing-orca"))
+    except RuntimeError as exc:
+        assert "orca CLI not found in PATH" in str(exc), str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError when orca is unavailable")
+finally:
+    os.environ.clear()
+    os.environ.update(orig_env)
+PY
+
 printf 'OK: all check-inventory-updates tests passed.\n'

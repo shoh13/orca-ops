@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -24,6 +25,15 @@ DEFAULT_SKILLS_DIR = Path.home() / ".agents/skills"
 GH_TIMEOUT_SECONDS = 20
 ORCA_TIMEOUT_SECONDS = 20
 ORCA_COMMUNITY_MIRROR = "stablyai/orca-community-mirror"
+DEFAULT_ORCA_FALLBACK_PATHS: tuple[Path, ...] = (
+    Path("/Applications/Orca.app/Contents/Resources/bin/orca"),
+    Path.home() / "Applications/Orca.app/Contents/Resources/bin/orca",
+    Path.home() / "Applications/Home Manager Apps/Orca.app/Contents/Resources/bin/orca",
+    Path("/Applications/Orca.app/Contents/MacOS/orca"),
+    Path("/opt/homebrew/bin/orca"),
+    Path("/usr/local/bin/orca"),
+    Path.home() / ".local/bin/orca",
+)
 
 
 @dataclass(frozen=True)
@@ -386,13 +396,48 @@ def collect_global_skills(
     return targets
 
 
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def resolve_orca_cli(fallback_paths: tuple[Path, ...] | None = None) -> str:
+    """Resolve the orca CLI from env overrides, PATH, or common install locations."""
+    override = os.environ.get("ORCA_CLI_COMMAND", "").strip()
+    if override:
+        override_path = Path(override).expanduser()
+        if _is_executable_file(override_path):
+            return str(override_path)
+        found = shutil.which(override)
+        if found:
+            return found
+        raise RuntimeError(f"ORCA_CLI_COMMAND is not executable: {override}")
+
+    found = shutil.which("orca")
+    if found:
+        return found
+
+    bin_dir = os.environ.get("ORCA_CLI_BIN_DIR", "").strip()
+    if bin_dir:
+        candidate = Path(bin_dir).expanduser() / "orca"
+        if _is_executable_file(candidate):
+            return str(candidate)
+
+    candidates = DEFAULT_ORCA_FALLBACK_PATHS if fallback_paths is None else fallback_paths
+    for candidate in candidates:
+        if _is_executable_file(candidate):
+            return str(candidate)
+
+    raise RuntimeError("orca CLI not found in PATH or fallback locations")
+
+
 def collect_orca_plugins(orca_plugins_json: Path | None) -> list[Target]:
     if orca_plugins_json is not None:
         data = load_json_file(orca_plugins_json, required=True)
     else:
+        orca_cli = resolve_orca_cli()
         try:
             proc = subprocess.run(
-                ["orca", "plugin", "list", "--json"],
+                [orca_cli, "plugin", "list", "--json"],
                 capture_output=True,
                 text=True,
                 check=False,
