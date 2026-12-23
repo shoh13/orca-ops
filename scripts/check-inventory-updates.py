@@ -9,11 +9,13 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 from typing import Any
 import urllib.parse
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATE_FILE = Path.home() / ".local/state/agent-inventory/reported.json"
 DEFAULT_CLAUDE_PLUGINS = Path.home() / ".claude/plugins/installed_plugins.json"
 DEFAULT_CLAUDE_SETTINGS = Path.home() / ".claude/settings.json"
@@ -117,7 +119,7 @@ def load_json_file(path: Path, *, required: bool) -> Any:
 
 
 def load_state(path: Path) -> dict[str, Any]:
-    empty: dict[str, Any] = {"reported": {}, "lastError": None}
+    empty: dict[str, Any] = {"reported": {}, "lastError": None, "knownSkills": None}
     if not path.exists():
         return empty
     try:
@@ -144,7 +146,15 @@ def load_state(path: Path) -> dict[str, Any]:
     last_error = data.get("lastError")
     if not isinstance(last_error, dict):
         last_error = None
-    return {"reported": reported, "lastError": last_error}
+
+    known_raw = data.get("knownSkills")
+    known_skills: list[str] | None = None
+    if isinstance(known_raw, list):
+        known_skills = sorted(
+            {str(item) for item in known_raw if isinstance(item, str) and item}
+        )
+
+    return {"reported": reported, "lastError": last_error, "knownSkills": known_skills}
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
@@ -706,11 +716,125 @@ def evaluate_targets(
     return updates, errors
 
 
+def collect_installed_skill_names(
+    claude_plugins_path: Path | None,
+    scan_dirs: list[Path],
+) -> set[str]:
+    """Snapshot installed skill names by scanning actual SKILL.md directories.
+
+    Does not inspect .skill-lock.json so it remains orthogonal to config-ledger/drift.py.
+    """
+    roots: list[Path] = []
+    if claude_plugins_path is not None and claude_plugins_path.is_file():
+        try:
+            data = json.loads(claude_plugins_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = None
+        plugins_map = data.get("plugins") if isinstance(data, dict) else None
+        if isinstance(plugins_map, dict):
+            for entries in plugins_map.values():
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    install_path = entry.get("installPath")
+                    if isinstance(install_path, str) and install_path:
+                        p = Path(install_path)
+                        if p.is_dir():
+                            roots.append(p)
+
+    for directory in scan_dirs:
+        if directory.is_dir():
+            roots.append(directory)
+
+    skills: set[str] = set()
+    for root_dir in roots:
+        visited_real_dirs: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=True):
+            real_dir = os.path.realpath(dirpath)
+            if real_dir in visited_real_dirs:
+                dirnames[:] = []
+                continue
+            visited_real_dirs.add(real_dir)
+            if "SKILL.md" in filenames:
+                name = os.path.basename(dirpath)
+                if name:
+                    skills.add(name)
+    return skills
+
+
+def collect_reference_files(
+    orca_ops_dir: Path,
+    home_dir: Path,
+    extra_ref_paths: list[Path] | None = None,
+) -> list[Path]:
+    candidates: list[Path] = []
+    if (orca_ops_dir / "bots").is_dir():
+        candidates.extend(sorted((orca_ops_dir / "bots").glob("*/SOUL.md")))
+        candidates.extend(sorted((orca_ops_dir / "bots").glob("*/team/*")))
+    if (home_dir / ".orca/bots").is_dir():
+        candidates.extend(sorted((home_dir / ".orca/bots").glob("*/SOUL.md")))
+        candidates.extend(sorted((home_dir / ".orca/bots").glob("*/team/*")))
+    candidates.append(home_dir / ".agents/AGENTS.md")
+    if (orca_ops_dir / "automations").is_dir():
+        candidates.extend(sorted((orca_ops_dir / "automations").glob("*.md")))
+    if (home_dir / ".claude/hooks").is_dir():
+        candidates.extend(sorted((home_dir / ".claude/hooks").glob("*")))
+    if extra_ref_paths:
+        for extra in extra_ref_paths:
+            if extra.is_dir():
+                candidates.extend(sorted(p for p in extra.rglob("*") if p.is_file()))
+            else:
+                candidates.append(extra)
+
+    targets: list[Path] = []
+    seen_realpaths: set[str] = set()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        real_path = os.path.realpath(path)
+        if real_path in seen_realpaths:
+            continue
+        seen_realpaths.add(real_path)
+        targets.append(path)
+    return targets
+
+
+def find_vanished_skill_references(
+    vanished_names: list[str],
+    reference_files: list[Path],
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for skill in vanished_names:
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_-])" + re.escape(skill) + r"(?![A-Za-z0-9_-])"
+        )
+        refs: list[dict[str, Any]] = []
+        for path in reference_files:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if pattern.search(line):
+                    refs.append(
+                        {
+                            "file": str(path),
+                            "line": lineno,
+                            "text": line.rstrip(),
+                        }
+                    )
+        results.append({"skill": skill, "references": refs})
+    return results
+
+
 def _emit_error(
     state_path: Path,
     state: dict[str, Any],
     updates: list[dict[str, Any]],
     errors: list[str],
+    vanished_skills: list[dict[str, Any]] | None = None,
 ) -> int:
     recorded_errors = list(errors)
     state["lastError"] = {"at": utc_now_iso(), "errors": recorded_errors}
@@ -721,7 +845,12 @@ def _emit_error(
 
     print(
         json.dumps(
-            {"status": "ERROR", "updates": updates, "errors": recorded_errors},
+            {
+                "status": "ERROR",
+                "updates": updates,
+                "vanishedSkills": vanished_skills or [],
+                "errors": recorded_errors,
+            },
             ensure_ascii=False,
             indent=2,
         )
@@ -741,11 +870,52 @@ def cmd_check(args: argparse.Namespace) -> int:
                 )
             fixture_data = raw_fixture
 
-        claude_plugins_path = args.claude_plugins or DEFAULT_CLAUDE_PLUGINS
-        claude_settings_path = args.claude_settings or DEFAULT_CLAUDE_SETTINGS
-        claude_marketplaces_path = args.claude_marketplaces or DEFAULT_CLAUDE_MARKETPLACES
-        skill_lock_path = args.skill_lock or DEFAULT_SKILL_LOCK
-        skills_dir = args.skills_dir or DEFAULT_SKILLS_DIR
+        home_dir = args.home_dir or Path.home()
+        orca_ops_dir = args.orca_ops_dir or REPO_ROOT
+        explicit_fixture_mode = (
+            args.home_dir is None
+            and (args.skills_dir is not None or args.claude_plugins is not None)
+        )
+
+        claude_plugins_path = args.claude_plugins or (
+            home_dir / ".claude/plugins/installed_plugins.json"
+            if args.home_dir is not None
+            else DEFAULT_CLAUDE_PLUGINS
+        )
+        claude_settings_path = args.claude_settings or (
+            home_dir / ".claude/settings.json"
+            if args.home_dir is not None
+            else DEFAULT_CLAUDE_SETTINGS
+        )
+        claude_marketplaces_path = args.claude_marketplaces or (
+            home_dir / ".claude/plugins/known_marketplaces.json"
+            if args.home_dir is not None
+            else DEFAULT_CLAUDE_MARKETPLACES
+        )
+        skill_lock_path = args.skill_lock or (
+            home_dir / ".agents/.skill-lock.json"
+            if args.home_dir is not None
+            else DEFAULT_SKILL_LOCK
+        )
+        skills_dir = args.skills_dir or (
+            home_dir / ".agents/skills"
+            if args.home_dir is not None
+            else DEFAULT_SKILLS_DIR
+        )
+
+        scan_dirs: list[Path] = [skills_dir]
+        if args.claude_skills_dir is not None:
+            scan_dirs.append(args.claude_skills_dir)
+        elif not explicit_fixture_mode:
+            scan_dirs.append(home_dir / ".claude/skills")
+        if args.agy_plugins_dir is not None:
+            scan_dirs.append(args.agy_plugins_dir)
+        elif not explicit_fixture_mode:
+            scan_dirs.append(home_dir / ".gemini/config/plugins")
+        if args.agy_skills_dir is not None:
+            scan_dirs.append(args.agy_skills_dir)
+        elif not explicit_fixture_mode:
+            scan_dirs.append(home_dir / ".gemini/config/skills")
 
         targets: list[Target] = []
         errors: list[str] = []
@@ -780,21 +950,53 @@ def cmd_check(args: argparse.Namespace) -> int:
             except Exception as exc:
                 errors.append(f"{label}: {exc}")
 
+        state_dirty = False
+        vanished_skills: list[dict[str, Any]] = []
+        try:
+            current_skills = collect_installed_skill_names(claude_plugins_path, scan_dirs)
+            prev_known = state.get("knownSkills")
+            if prev_known is None:
+                state["knownSkills"] = sorted(current_skills)
+                state_dirty = True
+            else:
+                prev_set = set(prev_known)
+                vanished_names = sorted(prev_set - current_skills)
+                if current_skills - prev_set:
+                    state["knownSkills"] = sorted(prev_set | current_skills)
+                    state_dirty = True
+                if vanished_names:
+                    ref_files = collect_reference_files(
+                        orca_ops_dir, home_dir, args.ref_path
+                    )
+                    vanished_skills = find_vanished_skill_references(
+                        vanished_names, ref_files
+                    )
+        except Exception as exc:
+            errors.append(f"vanished-skills: {exc}")
+
         resolver = UpstreamResolver(fixture_data=fixture_data)
         updates, fetch_errors = evaluate_targets(targets, state["reported"], resolver)
         errors.extend(fetch_errors)
 
         if errors:
-            return _emit_error(args.state_file, state, updates, errors)
+            return _emit_error(args.state_file, state, updates, errors, vanished_skills)
 
         if state.get("lastError") is not None:
             state["lastError"] = None
+            state_dirty = True
+
+        if state_dirty:
             save_state(args.state_file, state)
 
-        if updates:
+        if updates or vanished_skills:
             print(
                 json.dumps(
-                    {"status": "UPDATES", "updates": updates, "errors": []},
+                    {
+                        "status": "UPDATES",
+                        "updates": updates,
+                        "vanishedSkills": vanished_skills,
+                        "errors": [],
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -804,7 +1006,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         if args.verbose:
             print(
                 json.dumps(
-                    {"status": "NO_UPDATES", "updates": [], "errors": []},
+                    {
+                        "status": "NO_UPDATES",
+                        "updates": [],
+                        "vanishedSkills": [],
+                        "errors": [],
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -816,11 +1023,20 @@ def cmd_check(args: argparse.Namespace) -> int:
             state,
             [],
             [f"{type(exc).__name__}: {exc}"],
+            [],
         )
 
 
-def parse_mark_json(raw_text: str) -> list[tuple[str, str]]:
+def parse_mark_payload(raw_text: str) -> tuple[list[tuple[str, str]], list[str]]:
     data = json.loads(raw_text)
+    vanished_ack: list[str] = []
+    if isinstance(data, dict) and isinstance(data.get("vanishedSkills"), list):
+        for entry in data["vanishedSkills"]:
+            if isinstance(entry, dict) and isinstance(entry.get("skill"), str) and entry["skill"]:
+                vanished_ack.append(entry["skill"])
+            elif isinstance(entry, str) and entry:
+                vanished_ack.append(entry)
+
     items: list[Any]
     if isinstance(data, dict) and isinstance(data.get("updates"), list):
         items = data["updates"]
@@ -829,10 +1045,12 @@ def parse_mark_json(raw_text: str) -> list[tuple[str, str]]:
     elif isinstance(data, dict):
         pairs: list[tuple[str, str]] = []
         for k, v in data.items():
+            if k in ("status", "errors", "vanishedSkills"):
+                continue
             if not isinstance(v, str) or not v:
                 raise ValueError(f"Expected string latest value for key {k!r}")
             pairs.append((str(k), v))
-        return pairs
+        return pairs, vanished_ack
     else:
         raise ValueError("Unsupported JSON payload for mark --from-json")
 
@@ -845,6 +1063,11 @@ def parse_mark_json(raw_text: str) -> list[tuple[str, str]]:
         if not isinstance(key, str) or not key or not isinstance(latest, str) or not latest:
             raise ValueError(f"Missing 'key' or 'latest' in update item: {item!r}")
         pairs.append((key, latest))
+    return pairs, vanished_ack
+
+
+def parse_mark_json(raw_text: str) -> list[tuple[str, str]]:
+    pairs, _ = parse_mark_payload(raw_text)
     return pairs
 
 
@@ -858,17 +1081,23 @@ def parse_pair_arg(raw: str) -> tuple[str, str]:
 
 
 def cmd_mark(args: argparse.Namespace) -> int:
-    if args.from_json is None and not args.pairs:
-        print("error: provide --from-json or at least one <key>=<latest> pair", file=sys.stderr)
+    if args.from_json is None and not args.pairs and not args.ack_vanished:
+        print(
+            "error: provide --from-json, --ack-vanished, or at least one <key>=<latest> pair",
+            file=sys.stderr,
+        )
         return 2
 
     pairs: list[tuple[str, str]] = []
+    vanished_ack: list[str] = list(args.ack_vanished)
     if args.from_json is not None:
         if args.from_json == "-":
             raw_text = sys.stdin.read()
         else:
             raw_text = Path(args.from_json).read_text(encoding="utf-8")
-        pairs.extend(parse_mark_json(raw_text))
+        json_pairs, json_vanished = parse_mark_payload(raw_text)
+        pairs.extend(json_pairs)
+        vanished_ack.extend(json_vanished)
 
     for raw_pair in args.pairs:
         pairs.append(parse_pair_arg(raw_pair))
@@ -877,6 +1106,9 @@ def cmd_mark(args: argparse.Namespace) -> int:
     now = utc_now_iso()
     for key, latest in pairs:
         state["reported"][key] = {"latest": latest, "reportedAt": now}
+    if vanished_ack and isinstance(state.get("knownSkills"), list):
+        ack_set = set(vanished_ack)
+        state["knownSkills"] = [s for s in state["knownSkills"] if s not in ack_set]
     save_state(args.state_file, state)
     return 0
 
@@ -889,24 +1121,37 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="Check installed skills/plugins for unreported upstream updates"
     )
     check_parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
+    check_parser.add_argument("--home-dir", type=Path, default=None)
+    check_parser.add_argument("--orca-ops-dir", type=Path, default=None)
     check_parser.add_argument("--claude-plugins", type=Path, default=None)
     check_parser.add_argument("--claude-settings", type=Path, default=None)
     check_parser.add_argument("--claude-marketplaces", type=Path, default=None)
     check_parser.add_argument("--skill-lock", type=Path, default=None)
     check_parser.add_argument("--skills-dir", type=Path, default=None)
+    check_parser.add_argument("--claude-skills-dir", type=Path, default=None)
+    check_parser.add_argument("--agy-plugins-dir", type=Path, default=None)
+    check_parser.add_argument("--agy-skills-dir", type=Path, default=None)
+    check_parser.add_argument("--ref-path", type=Path, action="append", default=None)
     check_parser.add_argument("--orca-plugins-json", type=Path, default=None)
     check_parser.add_argument("--upstream-fixture", type=Path, default=None)
     check_parser.add_argument("--verbose", action="store_true")
     check_parser.set_defaults(func=cmd_check)
 
     mark_parser = subparsers.add_parser(
-        "mark", help="Record reported latest versions in the state file"
+        "mark", help="Record reported latest versions and acknowledged vanished skills"
     )
     mark_parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
     mark_parser.add_argument(
         "--from-json",
         default=None,
         help="Path to JSON output from check (or '-' for stdin)",
+    )
+    mark_parser.add_argument(
+        "--ack-vanished",
+        action="append",
+        default=[],
+        metavar="SKILL",
+        help="Acknowledge a disappeared skill name so it is removed from knownSkills",
     )
     mark_parser.add_argument(
         "pairs",

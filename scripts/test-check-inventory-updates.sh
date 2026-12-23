@@ -223,7 +223,7 @@ assert_eq "$rc" "1" "Test 2b: --verbose with no updates should still exit 1"
 python3 - "$tmpdir/out2v.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-assert data == {"status": "NO_UPDATES", "updates": [], "errors": []}, data
+assert data == {"status": "NO_UPDATES", "updates": [], "vanishedSkills": [], "errors": []}, data
 PY
 
 # 3. Newer upstream version after mark -> exit 0 with only the newly updated item.
@@ -482,5 +482,153 @@ rm -f "$MIRROR_STATE"
 printf '{"orca-plugin:author.mirrored": ["0.1.0", "0.9.0"], "orca-plugin:author.direct": "9999999999999999999999999999999999999999"}' >"$tmpdir/mirror_fixture.json"
 rc=$(run_mirror_check "$tmpdir/out6c.json" --upstream-fixture "$tmpdir/mirror_fixture.json")
 assert_eq "$rc" "1" "Test 6c: installed newest mirror tag should exit 1"
+
+# 7. Vanished skills detection and reference reporting (orthogonal to .skill-lock.json).
+V_ROOT="$tmpdir/vanished"
+mkdir -p \
+  "$V_ROOT/home/.agents/skills/keep-skill" \
+  "$V_ROOT/home/.agents/skills/vanish-global" \
+  "$V_ROOT/home/.claude/plugins/cache/mkt/plug/1.0.0/skills/vanish-plugin" \
+  "$V_ROOT/home/.claude/skills" \
+  "$V_ROOT/home/.gemini/config/plugins" \
+  "$V_ROOT/home/.gemini/config/skills" \
+  "$V_ROOT/home/.claude/hooks" \
+  "$V_ROOT/home/.orca/bots/helper/team" \
+  "$V_ROOT/repo/bots/leader/team" \
+  "$V_ROOT/repo/automations"
+
+printf '# keep-skill\n' >"$V_ROOT/home/.agents/skills/keep-skill/SKILL.md"
+printf '# vanish-global\n' >"$V_ROOT/home/.agents/skills/vanish-global/SKILL.md"
+printf '# vanish-plugin\n' >"$V_ROOT/home/.claude/plugins/cache/mkt/plug/1.0.0/skills/vanish-plugin/SKILL.md"
+
+cat >"$V_ROOT/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "plug@mkt": [
+      {
+        "scope": "user",
+        "version": "1.0.0",
+        "installPath": "$V_ROOT/home/.claude/plugins/cache/mkt/plug/1.0.0",
+        "gitCommitSha": "1111111111111111111111111111111111111111"
+      }
+    ]
+  }
+}
+EOF
+printf '{}\n' >"$V_ROOT/home/.claude/settings.json"
+printf '{}\n' >"$V_ROOT/home/.claude/plugins/known_marketplaces.json"
+# Include a missing skill in .skill-lock.json that was never installed: must NOT trigger vanishedSkills.
+cat >"$V_ROOT/home/.agents/.skill-lock.json" <<'EOF'
+{
+  "version": 3,
+  "skills": {
+    "never-installed-lock-entry": {
+      "commit": "1111111111111111111111111111111111111111",
+      "skillPath": "skills/never-installed-lock-entry/SKILL.md",
+      "source": "example/repo",
+      "sourceType": "github"
+    }
+  }
+}
+EOF
+printf '{"ok": true, "result": {"plugins": []}}\n' >"$V_ROOT/orca_plugins.json"
+printf '{}\n' >"$V_ROOT/upstream.json"
+
+# Populate reference files across SOUL.md, AGENTS.md, automations/, and hook scripts.
+printf '# Leader\nRun /vanish-global here.\nNot vanish-global-extra.\n' >"$V_ROOT/repo/bots/leader/SOUL.md"
+printf '# Agents\nUse vanish-plugin daily.\n' >"$V_ROOT/home/.agents/AGENTS.md"
+printf '# Auto\nCheck vanish-global weekly.\n' >"$V_ROOT/repo/automations/check.md"
+printf '#!/bin/sh\n# calls vanish-plugin\n' >"$V_ROOT/home/.claude/hooks/my-hook.sh"
+printf '#!/bin/sh\n# team ref vanish-global\n' >"$V_ROOT/repo/bots/leader/team/hook.sh"
+
+V_STATE="$V_ROOT/state.json"
+
+run_vanished_check() {
+  out_file=$1
+  shift
+  set +e
+  python3 "$SCRIPT" check \
+    --state-file "$V_STATE" \
+    --home-dir "$V_ROOT/home" \
+    --orca-ops-dir "$V_ROOT/repo" \
+    --orca-plugins-json "$V_ROOT/orca_plugins.json" \
+    --upstream-fixture "$V_ROOT/upstream.json" \
+    "$@" >"$out_file"
+  rc=$?
+  set -e
+  printf '%d' "$rc"
+}
+
+# 7a. Bootstrap run records knownSkills and exits 1 (no false vanished alert, ignores .skill-lock mismatch).
+rc=$(run_vanished_check "$tmpdir/out7a.json" --verbose)
+assert_eq "$rc" "1" "Test 7a: bootstrap run should exit 1"
+python3 - "$V_STATE" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["knownSkills"] == ["keep-skill", "vanish-global", "vanish-plugin"], st
+PY
+
+# 7b. Adding a new skill updates knownSkills silently without alert.
+mkdir -p "$V_ROOT/home/.agents/skills/added-skill"
+printf '# added-skill\n' >"$V_ROOT/home/.agents/skills/added-skill/SKILL.md"
+rc=$(run_vanished_check "$tmpdir/out7b.json")
+assert_eq "$rc" "1" "Test 7b: added skill should not alert"
+python3 - "$V_STATE" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "added-skill" in st["knownSkills"], st
+PY
+
+# 7c. Removing skills triggers exit 0 with exact file:line references (respecting word boundaries).
+rm -rf "$V_ROOT/home/.agents/skills/vanish-global"
+rm -rf "$V_ROOT/home/.claude/plugins/cache/mkt/plug/1.0.0/skills/vanish-plugin"
+
+rc=$(run_vanished_check "$tmpdir/out7c.json")
+assert_eq "$rc" "0" "Test 7c: vanished skills should exit 0"
+python3 - "$tmpdir/out7c.json" "$V_ROOT" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+root = sys.argv[2]
+assert data["status"] == "UPDATES", data
+assert data["updates"] == [], data
+assert data["errors"] == [], data
+by_skill = {item["skill"]: item["references"] for item in data["vanishedSkills"]}
+assert sorted(by_skill.keys()) == ["vanish-global", "vanish-plugin"], by_skill
+
+vg_refs = [(r["file"], r["line"]) for r in by_skill["vanish-global"]]
+assert (f"{root}/repo/bots/leader/SOUL.md", 2) in vg_refs, vg_refs
+# Line 3 has vanish-global-extra, must NOT match due to word boundary.
+assert (f"{root}/repo/bots/leader/SOUL.md", 3) not in vg_refs, vg_refs
+assert (f"{root}/repo/automations/check.md", 2) in vg_refs, vg_refs
+assert (f"{root}/repo/bots/leader/team/hook.sh", 2) in vg_refs, vg_refs
+
+vp_refs = [(r["file"], r["line"]) for r in by_skill["vanish-plugin"]]
+assert (f"{root}/home/.agents/AGENTS.md", 2) in vp_refs, vp_refs
+assert (f"{root}/home/.claude/hooks/my-hook.sh", 2) in vp_refs, vp_refs
+PY
+
+# 7d. Re-running check before mark still reports vanished skills (precheck -> agent safe).
+rc=$(run_vanished_check "$tmpdir/out7d.json")
+assert_eq "$rc" "0" "Test 7d: unacknowledged vanished skills must persist across re-check"
+
+# 7e. mark --ack-vanished acknowledges one skill, then mark --from-json acknowledges the rest.
+python3 "$SCRIPT" mark --state-file "$V_STATE" --ack-vanished vanish-plugin
+rc=$(run_vanished_check "$tmpdir/out7e1.json")
+assert_eq "$rc" "0" "Test 7e1: remaining unacknowledged skill should still exit 0"
+python3 - "$tmpdir/out7e1.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert [v["skill"] for v in data["vanishedSkills"]] == ["vanish-global"], data
+PY
+
+python3 "$SCRIPT" mark --state-file "$V_STATE" --from-json - <"$tmpdir/out7e1.json"
+rc=$(run_vanished_check "$tmpdir/out7e2.json")
+assert_eq "$rc" "1" "Test 7e2: after acknowledging all vanished skills, check should exit 1"
+python3 - "$V_STATE" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["knownSkills"] == ["added-skill", "keep-skill"], st
+PY
 
 printf 'OK: all check-inventory-updates tests passed.\n'

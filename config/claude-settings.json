@@ -1,0 +1,99 @@
+{
+  "advisorModel": "opus",
+  "agentPushNotifEnabled": true,
+  "autoCompactEnabled": true,
+  "autoMemoryEnabled": false,
+  "awaySummaryEnabled": false,
+  "editorMode": "normal",
+  "enableArtifact": false,
+  "enabledPlugins": {
+    "mattpocock-skills@claude-plugins-official": true,
+    "oboro@oboro-skills": true,
+    "ponytail@ponytail": true,
+    "pstack@cursor-plugins": true
+  },
+  "extraKnownMarketplaces": {
+    "cursor-plugins": {
+      "source": {
+        "repo": "cursor/plugins",
+        "source": "github"
+      }
+    },
+    "oboro-skills": {
+      "source": {
+        "repo": "shoh13/oboro-skills",
+        "source": "github"
+      }
+    },
+    "ponytail": {
+      "source": {
+        "repo": "DietrichGebert/ponytail",
+        "source": "github"
+      }
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "~/.claude/hooks/curl-guard.sh",
+            "onFailure": "block",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "if [ -n \"${ORCA_PANE_KEY-}${ORCA_AGENT_PANE-}${ORCA_AGENT_SESSION_ID-}${ORCA_APP_VERSION-}\" ]; then cat \"$HOME/.claude/orca.md\"; fi",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "language": "Japanese",
+  "model": "opus",
+  "modelSettings": {
+    "claude-haiku-5-5": {
+      "effortLevel": "high"
+    },
+    "claude-opus-5-5": {
+      "autoCompactWindow": 600000,
+      "effortLevel": "high"
+    },
+    "claude-sonnet-5-5": {
+      "autoCompactWindow": 400000
+    }
+  },
+  "permissions": {
+    "defaultMode": "auto",
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(wget *)",
+      "Bash(git push --force *)",
+      "Bash(chmod 777 *)"
+    ]
+  },
+  "pluginConfigs": {
+    "cc-plugin-agents-md@builtin": {
+      "options": {
+        "instructionFiles": "claude-md-and-agents-md"
+      }
+    }
+  },
+  "skipAutoPermissionPrompt": true,
+  "skipDangerousModePermissionPrompt": true,
+  "spinnerTipsEnabled": false,
+  "subagentPromptCacheTtl": "1h",
+  "theme": "custom:orca",
+  "worktree": {
+    "baseRef": "fresh"
+  }
+}

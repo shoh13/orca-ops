@@ -94,7 +94,7 @@ sed "s|<ORCA_OPS_DIR>|$ORCA_OPS_DIR|g" "$ORCA_OPS_DIR/config/bot-claude-settings
   > "$BOT_DIR/.claude/settings.json"
 ```
 
-## 6. `~/.claude/orca.md` と `SessionStart` フック
+## 6. `~/.claude/orca.md` と `~/.claude/settings.json` の安全マージ
 
 Orca 上の Claude Code セッションだけで追加指示を読み込むため、`config/claude-orca.md` を `~/.claude/orca.md` へ配置します。
 
@@ -103,7 +103,14 @@ mkdir -p "$HOME/.claude"
 cp "<ORCA_OPS_DIR>/config/claude-orca.md" "$HOME/.claude/orca.md"
 ```
 
-続けて `~/.claude/settings.json` の `hooks.SessionStart` 配列へ次のフック定義を追加します。Orca の環境変数が設定されているセッションでのみ `~/.claude/orca.md` を出力します。
+オーナーが管理する `~/.claude/settings.json` のキー定義（`SessionStart` フック・`PreToolUse` フック・権限・モデル・プラグイン設定など）は `config/claude-settings.json` に置いています。`~/.claude/settings.json` はシンボリックリンクにせず、次のスクリプトで安全に足し合わせます。Orca が書いた `hooks` や既存の `env`・`statusLine` などは残し、配列は和集合にしたうえで、書き換える前に `~/.local/state/orca-ops/settings-backups/` へバックアップを保存します。
+
+```sh
+python3 "<ORCA_OPS_DIR>/scripts/merge-claude-settings.py" --dry-run
+python3 "<ORCA_OPS_DIR>/scripts/merge-claude-settings.py"
+```
+
+`hooks.SessionStart` に追加されるフック定義は次のとおりです。Orca の環境変数が設定されているセッションでのみ `~/.claude/orca.md` を出力します。
 
 ```json
 {
@@ -122,5 +129,6 @@ cp "<ORCA_OPS_DIR>/config/claude-orca.md" "$HOME/.claude/orca.md"
 次の状態ファイルとスナップショットは実行時に自動生成されるため、このリポジトリには含めません。
 
 - `~/.local/state/oboro-pr-inspect/seen.json`（`check_open_prs.py mark` 実行時に生成）
+- `~/.local/state/orca-ops/settings-backups/`（`merge-claude-settings.py` 実行時に生成）
 - `~/.gemini/config/scripts/.pstack-sync-state.json`（`pstack-sync-check.sh` 実行時に生成）
 - `~/.gemini/config/scripts/.pstack-last-synced/`（`pstack-sync-check.sh` 実行時に生成）

@@ -10,7 +10,7 @@
 
 ## 検証と実稼働への反映
 
-- `./scripts/check-repo.sh` を実行すると、追跡ファイルと未無視ファイルの禁止ファイル名・秘密情報パターン、スクリプトの実行権限と構文、`config/keybindings.json` の JSON 形式、`automations/README.md` のリンク整合性が検査されます。
+- `./scripts/check-repo.sh` を実行すると、追跡ファイルと未無視ファイルの禁止ファイル名・秘密情報パターン・個人情報および会社名表記（許可一覧は `config/check-repo-allowlist.txt`）、スクリプトの実行権限と構文、`config/keybindings.json` と `config/claude-settings.json` の JSON 形式および禁止キー、`automations/README.md` のリンク整合性が検査されます。
 - 登録するオートメーションのプロンプトには手順書の本文を複製せず、次の 1 行だけを設定します。
   ```text
   最初に <orca-ops の絶対パス>/automations/<名前>.md の全文を読み、「プロンプト」の節の手順に従う。
