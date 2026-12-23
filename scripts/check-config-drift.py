@@ -12,12 +12,46 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ORCA_TIMEOUT_SECONDS = 20
+
+
+def resolve_orca_cli(home_dir: Path) -> str:
+    """Resolve the orca CLI executable even under minimal PATH environments."""
+    env_cmd = os.environ.get("ORCA_CLI_COMMAND", "").strip()
+    if env_cmd:
+        if os.path.sep in env_cmd:
+            if os.path.isfile(env_cmd) and os.access(env_cmd, os.X_OK):
+                return env_cmd
+        else:
+            found = shutil.which(env_cmd)
+            if found:
+                return found
+
+    found_in_path = shutil.which("orca")
+    if found_in_path:
+        return found_in_path
+
+    candidates = (
+        Path("/Applications/Orca.app/Contents/Resources/bin/orca"),
+        home_dir / "Applications/Orca.app/Contents/Resources/bin/orca",
+        home_dir / "Applications/Home Manager Apps/Orca.app/Contents/Resources/bin/orca",
+        Path("/opt/homebrew/bin/orca"),
+        Path("/usr/local/bin/orca"),
+        home_dir / ".local/bin/orca",
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    raise RuntimeError(
+        "orca CLI not found (checked ORCA_CLI_COMMAND, PATH, and default install locations)"
+    )
 
 
 def canonical_key(value: Any) -> str:
@@ -542,20 +576,23 @@ def parse_automation_doc(path: Path, home_dir: Path) -> dict[str, Any]:
     return spec
 
 
-def load_live_automations(automations_json: Path | None) -> list[dict[str, Any]]:
+def load_live_automations(
+    automations_json: Path | None, home_dir: Path
+) -> list[dict[str, Any]]:
     if automations_json is not None:
         raw = json.loads(automations_json.read_text(encoding="utf-8"))
     else:
+        orca_cli = resolve_orca_cli(home_dir)
         try:
             proc = subprocess.run(
-                ["orca", "automations", "list", "--json"],
+                [orca_cli, "automations", "list", "--json"],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=ORCA_TIMEOUT_SECONDS,
             )
         except FileNotFoundError as exc:
-            raise RuntimeError("orca CLI not found in PATH") from exc
+            raise RuntimeError(f"orca CLI not found: {orca_cli}") from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("orca automations list --json timed out") from exc
         if proc.returncode != 0:
@@ -641,7 +678,7 @@ def check_automations(
             errors.append(f"automations/{md_path.name}: {exc}")
 
     try:
-        all_live = load_live_automations(automations_json)
+        all_live = load_live_automations(automations_json, home_dir)
     except Exception as exc:
         errors.append(f"automations: {exc}")
         return drifts, errors

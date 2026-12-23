@@ -115,4 +115,41 @@ rc=$(run_check_repo "$tmpdir/r6" "$tmpdir/r6b.err")
 assert_eq "$rc" "1" "Test 6b: URL query in claude-settings.json should fail"
 grep -Fq 'URL query' "$tmpdir/r6b.err" || fail "Test 6b: expected URL query error"
 
+# 7. Emails followed by trailing punctuation ('.' or '-') must still be detected.
+init_fixture_repo "$tmpdir/r7"
+printf 'Contact %s.\n' "$SAMPLE_EMAIL" >"$tmpdir/r7/notes.md"
+rc=$(run_check_repo "$tmpdir/r7" "$tmpdir/r7a.err")
+assert_eq "$rc" "1" "Test 7a: email followed by period should fail"
+grep -Fq 'possible email content in notes.md' "$tmpdir/r7a.err" || fail "Test 7a: expected email failure"
+
+printf 'Ref %s-\n' "$SAMPLE_EMAIL" >"$tmpdir/r7/notes.md"
+rc=$(run_check_repo "$tmpdir/r7" "$tmpdir/r7b.err")
+assert_eq "$rc" "1" "Test 7b: email followed by hyphen should fail"
+grep -Fq 'possible email content in notes.md' "$tmpdir/r7b.err" || fail "Test 7b: expected email failure"
+
+# 8. Root-level file-scoped allowlist entry (without '/') applies to that root file only.
+init_fixture_repo "$tmpdir/r8"
+printf 'ROOT.md:%s\n' "$SAMPLE_EMAIL" >"$tmpdir/r8/config/check-repo-allowlist.txt"
+printf 'contact: %s\n' "$SAMPLE_EMAIL" >"$tmpdir/r8/ROOT.md"
+rc=$(run_check_repo "$tmpdir/r8" "$tmpdir/r8a.err")
+assert_eq "$rc" "0" "Test 8a: root-level file-scoped allowlist entry should pass in ROOT.md"
+
+printf 'leaked: %s\n' "$SAMPLE_EMAIL" >"$tmpdir/r8/OTHER.md"
+rc=$(run_check_repo "$tmpdir/r8" "$tmpdir/r8b.err")
+assert_eq "$rc" "1" "Test 8b: root-level file-scoped allowlist entry must fail in OTHER.md"
+grep -Fq 'possible email content in OTHER.md' "$tmpdir/r8b.err" || fail "Test 8b: expected email failure in OTHER.md"
+
+# 9. Non-ASCII filenames (e.g. Japanese filenames) are inspected for both PII and secrets.
+init_fixture_repo "$tmpdir/r9"
+printf 'contact: %s\n' "$SAMPLE_EMAIL" >"$tmpdir/r9/日本語.md"
+rc=$(run_check_repo "$tmpdir/r9" "$tmpdir/r9a.err")
+assert_eq "$rc" "1" "Test 9a: non-ASCII filename with email should fail"
+grep -Fq 'possible email content in 日本語.md' "$tmpdir/r9a.err" || fail "Test 9a: expected email failure in 日本語.md"
+
+FAKE_SECRET="ghp""_1234567890abcdef1234567890abcdef1234"
+printf 'token=%s\n' "$FAKE_SECRET" >"$tmpdir/r9/日本語.md"
+rc=$(run_check_repo "$tmpdir/r9" "$tmpdir/r9b.err")
+assert_eq "$rc" "1" "Test 9b: non-ASCII filename with secret should fail"
+grep -Fq 'possible secret content in 日本語.md' "$tmpdir/r9b.err" || fail "Test 9b: expected secret failure in 日本語.md"
+
 printf 'OK: all check-repo tests passed.\n'

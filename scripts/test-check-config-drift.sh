@@ -337,4 +337,56 @@ assert data["status"] == "ERROR", data
 assert any("claude-settings" in e for e in data["errors"]), data
 PY
 
+# 5. Minimal PATH resolution via ORCA_CLI_COMMAND and fallback install paths.
+setup_env "$tmpdir/case5"
+mkdir -p "$tmpdir/case5/orca-bin"
+cat >"$tmpdir/case5/orca-bin/orca" <<EOF
+#!/bin/sh
+cat "$tmpdir/case5/automations.json"
+EOF
+chmod +x "$tmpdir/case5/orca-bin/orca"
+
+set +e
+env -i \
+  HOME="$tmpdir/case5/home" \
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+  ORCA_CLI_COMMAND="$tmpdir/case5/orca-bin/orca" \
+  "$(command -v python3)" "$SCRIPT" \
+    --repo-root "$tmpdir/case5/repo" \
+    --orca-ops-live-dir "$tmpdir/case5/repo" \
+    --home-dir "$tmpdir/case5/home" \
+    --verbose >"$tmpdir/out5a.json"
+rc=$?
+set -e
+assert_eq "$rc" "1" "Test 5a: minimal PATH with ORCA_CLI_COMMAND should resolve orca and exit 1"
+python3 - "$tmpdir/out5a.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data == {"status": "NO_DRIFT", "drifts": [], "errors": []}, data
+PY
+
+# 5b. Default fallback path resolution when ORCA_CLI_COMMAND is unset and PATH has no orca.
+mkdir -p "$tmpdir/case5/home/.local/bin"
+cp "$tmpdir/case5/orca-bin/orca" "$tmpdir/case5/home/.local/bin/orca"
+chmod +x "$tmpdir/case5/home/.local/bin/orca"
+python3 - "$SCRIPT" "$tmpdir/case5/home" <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("drift", sys.argv[1])
+drift = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(drift)
+old_path = os.environ.get("PATH")
+old_cmd = os.environ.pop("ORCA_CLI_COMMAND", None)
+try:
+    os.environ["PATH"] = "/usr/bin:/bin"
+    resolved = drift.resolve_orca_cli(Path(sys.argv[2]))
+    assert os.path.isfile(resolved) and os.access(resolved, os.X_OK), resolved
+finally:
+    if old_path is not None:
+        os.environ["PATH"] = old_path
+    if old_cmd is not None:
+        os.environ["ORCA_CLI_COMMAND"] = old_cmd
+PY
+
 printf 'OK: all check-config-drift tests passed.\n'

@@ -30,7 +30,7 @@ fail() {
 }
 
 list_repo_files() {
-  git -C "$REPO_ROOT" ls-files -co --exclude-standard
+  git -C "$REPO_ROOT" -c core.quotepath=false ls-files -co --exclude-standard
 }
 
 inspect_forbidden_path() {
@@ -126,6 +126,16 @@ import sys
 repo_root = Path(sys.argv[1])
 allowlist_path = repo_root / "config/check-repo-allowlist.txt"
 
+raw_files = subprocess.check_output(
+    ["git", "-C", str(repo_root), "ls-files", "-co", "--exclude-standard", "-z"]
+)
+rel_files = [
+    item.decode("utf-8", errors="surrogateescape")
+    for item in raw_files.split(b"\x00")
+    if item
+]
+rel_file_set = set(rel_files)
+
 global_allowed = set()
 scoped_allowed = {}
 if allowlist_path.is_file():
@@ -137,7 +147,11 @@ if allowlist_path.is_file():
             path_part, val_part = entry.split(":", 1)
             path_part = path_part.strip()
             val_part = val_part.strip()
-            if path_part and val_part and "/" in path_part:
+            if path_part and val_part and (
+                path_part in rel_file_set
+                or "/" in path_part
+                or (repo_root / path_part).is_file()
+            ):
                 scoped_allowed.setdefault(path_part, set()).add(val_part)
                 continue
         global_allowed.add(entry)
@@ -146,7 +160,7 @@ PATTERNS = (
     (
         "email",
         re.compile(
-            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9.-])"
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?![A-Za-z0-9])"
         ),
     ),
     (
@@ -162,11 +176,6 @@ PATTERNS = (
         ),
     ),
 )
-
-rel_files = subprocess.check_output(
-    ["git", "-C", str(repo_root), "ls-files", "-co", "--exclude-standard"],
-    text=True,
-).splitlines()
 
 found = 0
 for rel in rel_files:
