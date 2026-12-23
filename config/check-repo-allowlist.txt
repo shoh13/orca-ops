@@ -1,0 +1,7 @@
+# Allowed matches for scripts/check-repo.sh PII and company-name checks.
+# Format:
+#   <exact-match>              allow this exact matched value anywhere in the repo
+#   <rel/path>:<exact-match>   allow this exact matched value only in <rel/path>
+# Lines starting with '#' and blank lines are ignored.
+
+scripts/check-inventory-updates.py:git@github.com
