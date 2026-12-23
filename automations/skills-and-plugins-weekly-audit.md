@@ -2,7 +2,7 @@
 
 ## 設定
 
-- ID: `未登録（マージ後に orca automations create で登録）`
+- ID: `0f6503ca-d95b-43a5-af14-8fafee19bc9a`
 - 有効: `true`
 - スケジュール: 毎週日曜 09:00（`Asia/Tokyo` / `FREQ=WEEKLY;BYDAY=SU;BYHOUR=9;BYMINUTE=0`）
 - 未実行時: `run_once_within_grace`（猶予 `720` 分）

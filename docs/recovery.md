@@ -36,25 +36,9 @@ ln -sfn "$HOME/.agents/AGENTS.md" "$HOME/.claude/CLAUDE.md"
 ln -sfn "$HOME/.agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
 ```
 
-## 3. 補助スクリプトの配置
+## 3. 補助スクリプトの参照
 
-オートメーションが呼び出す 2 本のスクリプトを所定の場所へコピーし、実行権限を付けます。
-
-### `check_open_prs.py`（`automations/oboro-skills-pr-inspect.md` 用）
-
-```sh
-mkdir -p "$HOME/.local/state/oboro-pr-inspect"
-cp "<ORCA_OPS_DIR>/scripts/check_open_prs.py" "$HOME/.local/state/oboro-pr-inspect/check_open_prs.py"
-chmod +x "$HOME/.local/state/oboro-pr-inspect/check_open_prs.py"
-```
-
-### `pstack-sync-check.sh`（`automations/antigravity-pstack-sync.md` 用）
-
-```sh
-mkdir -p "$HOME/.gemini/config/scripts"
-cp "<ORCA_OPS_DIR>/scripts/pstack-sync-check.sh" "$HOME/.gemini/config/scripts/pstack-sync-check.sh"
-chmod +x "$HOME/.gemini/config/scripts/pstack-sync-check.sh"
-```
+オートメーションが呼び出す補助スクリプト（`scripts/check_open_prs.py`、`scripts/pstack-sync-check.sh`、`scripts/check-inventory-updates.py`）はコピー配置せず、`<ORCA_OPS_DIR>/scripts/` を直接実行します。状態ファイルだけ各状態ディレクトリへ自動生成されます（第 7 節）。
 
 ## 4. Antigravity 用 pstack アダプタの配置
 
@@ -78,7 +62,7 @@ sed "s|<HOME>|$HOME|g" "<ORCA_OPS_DIR>/config/antigravity/plugins.json.example" 
 配置後、次のコマンドで `SMOKE=PASS` と `STATE_SAVED` を確認します。
 
 ```sh
-"$HOME/.gemini/config/scripts/pstack-sync-check.sh" --no-update --smoke --mark-synced
+"<ORCA_OPS_DIR>/scripts/pstack-sync-check.sh" --no-update --smoke --mark-synced
 ```
 
 ## 5. Bot の `.claude/settings.json` フック設定

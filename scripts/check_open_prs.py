@@ -7,12 +7,12 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 DEFAULT_REPO = "shoh13/oboro-skills"
 DEFAULT_OWNER = "shoh13"
 DEFAULT_STATE_FILE = Path.home() / ".local/state/oboro-pr-inspect/seen.json"
+GH_TIMEOUT_SECONDS = 20
 
 
 def load_state(path: Path) -> dict[str, str]:
@@ -51,24 +51,34 @@ def fetch_open_prs(repo: str, input_json: Path | None) -> list[dict]:
             raise RuntimeError(f"Expected JSON list in {input_json}")
         return data
 
-    proc = subprocess.run(
-        [
-            "gh",
-            "pr",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            "open",
-            "--json",
-            "number,isDraft,headRefOid,author,title,url",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "list",
+                "-R",
+                repo,
+                "--state",
+                "open",
+                "--json",
+                "number,isDraft,headRefOid,author,title,url",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=GH_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("gh CLI not found in PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("gh pr list timed out") from exc
     if proc.returncode != 0:
-        msg = proc.stderr.strip() or f"gh pr list exited with status {proc.returncode}"
+        msg = (
+            proc.stderr.strip()
+            or proc.stdout.strip()
+            or f"gh pr list exited with status {proc.returncode}"
+        )
         raise RuntimeError(msg)
 
     data = json.loads(proc.stdout)
@@ -108,19 +118,32 @@ def filter_uninspected(
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    """Exit 0 with pending PR JSON if any need inspection; 1 if none; 2 on error."""
-    seen = load_state(args.state_file)
+    """Exit 0 with JSON on pending PRs or errors (to wake Orca precheck); 1 if none."""
     try:
+        seen = load_state(args.state_file)
         prs = fetch_open_prs(args.repo, args.input_json)
+        pending = filter_uninspected(prs, seen, owner=args.owner)
     except Exception as exc:
-        print(f"error checking open PRs: {exc}", file=sys.stderr)
-        return 2
+        msg = str(exc) or type(exc).__name__
+        print(
+            json.dumps(
+                {"status": "ERROR", "prs": [], "errors": [msg]},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
-    pending = filter_uninspected(prs, seen, owner=args.owner)
     if not pending:
         return 1
 
-    print(json.dumps(pending, ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            {"status": "PENDING", "prs": pending, "errors": []},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
